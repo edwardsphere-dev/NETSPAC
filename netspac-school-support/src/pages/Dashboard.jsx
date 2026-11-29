@@ -1,204 +1,370 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Navigate, useLocation, Link } from 'react-router-dom'
+import { Navigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase.js'
 import { useAuth } from '../context/AuthContext.jsx'
 
-export default function Dashboard() {
-  const { user, profile, school, isOwner, loading } = useAuth()
-  const location = useLocation()
-  const newCode = location.state?.newCode
+const BLANK = { days: '', conduct: '', attitude: '', interest: '', remark: '' }
 
-  const [myAssignments, setMyAssignments] = useState([])
-  const [currentTerm, setCurrentTerm] = useState(null)
-  const [classTeachers, setClassTeachers] = useState([])
-  const [notes, setNotes] = useState([])
+export default function ClassWorkspace() {
+  const { user, school, loading } = useAuth()
 
-  const load = useCallback(async () => {
+  const [classes, setClasses] = useState([])
+  const [myClassIds, setMyClassIds] = useState([])
+  const [classId, setClassId] = useState('')
+  const [term, setTerm] = useState(null)
+  const [learners, setLearners] = useState([])
+  const [grid, setGrid] = useState({})
+  const [progress, setProgress] = useState([])
+  const [classTeacherName, setClassTeacherName] = useState('')
+  const [search, setSearch] = useState('')
+
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const loadBase = useCallback(async () => {
     if (!school || !user) return
 
-    const { data } = await supabase
-      .from('teacher_assignments')
-      .select('id, classes(name, sort_order), subjects(name)')
-      .eq('school_id', school.id)
-      .eq('user_id', user.id)
-    setMyAssignments(data || [])
+    const c = await supabase
+      .from('classes').select('*')
+      .eq('school_id', school.id).eq('is_active', true)
+      .order('sort_order').order('name')
+    if (!c.error) setClasses(c.data)
 
-    const { data: term } = await supabase
-      .from('terms')
-      .select('name, academic_years(name)')
-      .eq('school_id', school.id)
-      .eq('is_current', true)
+    const mine = await supabase
+      .from('class_teacher_assignments').select('class_id')
+      .eq('school_id', school.id).eq('user_id', user.id).eq('status', 'active')
+    if (!mine.error) setMyClassIds(mine.data.map((r) => r.class_id))
+
+    const t = await supabase
+      .from('terms').select('*, academic_years(name)')
+      .eq('school_id', school.id).eq('is_current', true)
       .maybeSingle()
-    setCurrentTerm(term)
-
-    const { data: ct } = await supabase
-      .from('class_teacher_assignments')
-      .select('id, user_id, classes(name, sort_order), profiles(full_name)')
-      .eq('school_id', school.id)
-      .eq('status', 'active')
-    setClassTeachers(ct || [])
-
-    const { data: n } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('is_read', false)
-      .order('created_at', { ascending: false })
-      .limit(10)
-    setNotes(n || [])
+    if (!t.error) setTerm(t.data)
   }, [school, user])
 
-  useEffect(() => {
-    load()
-  }, [load])
+  const loadClass = useCallback(async () => {
+    if (!school || !classId || !term) {
+      setLearners([])
+      setProgress([])
+      return
+    }
 
-  async function dismiss(id) {
-    await supabase.from('notifications').update({ is_read: true }).eq('id', id)
-    load()
-  }
+    const l = await supabase
+      .from('learners').select('*')
+      .eq('class_id', classId).eq('status', 'active')
+      .order('full_name')
+    const learnerRows = l.error ? [] : l.data
+
+    const att = await supabase
+      .from('attendance_records').select('*')
+      .eq('class_id', classId).eq('term_id', term.id)
+    const rem = await supabase
+      .from('learner_remarks').select('*')
+      .eq('class_id', classId).eq('term_id', term.id)
+
+    const g = {}
+    learnerRows.forEach((lr) => {
+      const a = (att.data || []).find((x) => x.learner_id === lr.id)
+      const r = (rem.data || []).find((x) => x.learner_id === lr.id)
+      g[lr.id] = {
+        days: a && a.days_present !== null ? String(a.days_present) : '',
+        conduct: r?.conduct || '',
+        attitude: r?.attitude || '',
+        interest: r?.interest || '',
+        remark: r?.class_teacher_remark || '',
+      }
+    })
+    setLearners(learnerRows)
+    setGrid(g)
+
+    const ta = await supabase
+      .from('teacher_assignments')
+      .select('subject_id, user_id, subjects(name)')
+      .eq('school_id', school.id).eq('class_id', classId)
+    const regs = await supabase
+      .from('mark_registers').select('subject_id, status')
+      .eq('class_id', classId).eq('term_id', term.id)
+
+    const teacherIds = [...new Set((ta.data || []).map((x) => x.user_id))]
+    const names = {}
+    if (teacherIds.length > 0) {
+      const p = await supabase.from('profiles').select('id, full_name').in('id', teacherIds)
+      ;(p.data || []).forEach((x) => { names[x.id] = x.full_name })
+    }
+
+    const bySubject = {}
+    ;(ta.data || []).forEach((x) => {
+      if (!bySubject[x.subject_id]) {
+        bySubject[x.subject_id] = { subject: x.subjects?.name || 'Subject', teachers: [] }
+      }
+      bySubject[x.subject_id].teachers.push(names[x.user_id] || 'Teacher')
+    })
+    const rows = Object.entries(bySubject).map(([subjectId, info]) => {
+      const regRow = (regs.data || []).find((r) => r.subject_id === subjectId)
+      return { ...info, status: regRow ? regRow.status : 'none' }
+    })
+    rows.sort((a, b) => a.subject.localeCompare(b.subject))
+    setProgress(rows)
+
+    const ct = await supabase
+      .from('class_teacher_assignments')
+      .select('profiles(full_name)')
+      .eq('class_id', classId).eq('status', 'active')
+      .maybeSingle()
+    setClassTeacherName(ct.data?.profiles?.full_name || '')
+  }, [school, classId, term])
+
+  useEffect(() => { loadBase() }, [loadBase])
+
+  useEffect(() => {
+    if (!classId && myClassIds.length > 0) setClassId(myClassIds[0])
+  }, [myClassIds, classId])
+
+  useEffect(() => { loadClass() }, [loadClass])
 
   if (loading) return <p>Loading...</p>
   if (!user) return <Navigate to="/login" replace />
+  if (!school) return <Navigate to="/dashboard" replace />
 
-  if (!school) {
-    return (
-      <div className="card page-card">
-        <h2>Welcome, {profile?.full_name || 'teacher'}</h2>
-        <p>You are not part of a school yet.</p>
-        <Link to="/join-school" className="btn btn-primary">Join a School</Link>
-      </div>
-    )
+  const canEdit = myClassIds.includes(classId) && term && term.status === 'open'
+  const className = classes.find((c) => c.id === classId)?.name || ''
+  const totalDays = term?.total_school_days
+
+  function setField(learnerId, field, value) {
+    setGrid((g) => ({ ...g, [learnerId]: { ...(g[learnerId] || BLANK), [field]: value } }))
   }
 
-  const grouped = {}
-  myAssignments.forEach((a) => {
-    const name = a.classes?.name || 'Class'
-    if (!grouped[name]) grouped[name] = { order: a.classes?.sort_order ?? 0, subjects: [] }
-    grouped[name].subjects.push(a.subjects?.name || 'Subject')
-  })
-  const groupList = Object.entries(grouped).sort((a, b) => a[1].order - b[1].order)
+  function daysState(text) {
+    if (String(text).trim() === '') return 'missing'
+    const n = Number(text)
+    if (isNaN(n) || n < 0 || !Number.isInteger(n)) return 'bad'
+    if (totalDays && n > totalDays) return 'bad'
+    return 'ok'
+  }
 
-  const myRoles = classTeachers.filter((r) => r.user_id === user.id)
-  const sortedClassTeachers = [...classTeachers].sort(
-    (a, b) => (a.classes?.sort_order ?? 0) - (b.classes?.sort_order ?? 0)
-  )
+  async function save() {
+    setMessage('')
+    setError('')
+
+    const bad = learners.filter((l) => daysState((grid[l.id] || BLANK).days) === 'bad')
+    if (bad.length > 0) {
+      setError('Please fix the red attendance boxes: ' + bad.map((l) => l.full_name).join(', ') + '.')
+      return
+    }
+    const anyDays = learners.some((l) => String((grid[l.id] || BLANK).days).trim() !== '')
+    if (anyDays && !totalDays) {
+      setError('Total school days is not set for this term. Ask the headmaster to set it in the Academic Calendar.')
+      return
+    }
+
+    const rows = learners.map((l) => {
+      const r = grid[l.id] || BLANK
+      return {
+        learner_id: l.id,
+        days_present: String(r.days).trim() === '' ? null : Number(r.days),
+        conduct: r.conduct,
+        attitude: r.attitude,
+        interest: r.interest,
+        remark: r.remark,
+      }
+    })
+
+    setBusy(true)
+    const { error: rpcError } = await supabase.rpc('save_class_records', {
+      p_class_id: classId,
+      p_rows: rows,
+    })
+    setBusy(false)
+
+    if (rpcError) {
+      setError(rpcError.message)
+      return
+    }
+    setMessage('Attendance and remarks saved.')
+    loadClass()
+  }
+
+  const submittedCount = progress.filter((p) => p.status === 'submitted').length
+  const marksDone = progress.length > 0 && submittedCount === progress.length
+  const attendanceDone = learners.length > 0 &&
+    learners.every((l) => String((grid[l.id] || BLANK).days).trim() !== '')
+  const remarksDone = learners.length > 0 &&
+    learners.every((l) => String((grid[l.id] || BLANK).remark).trim() !== '')
+  const ready = marksDone && attendanceDone && remarksDone
+
+  const q = search.trim().toLowerCase()
+  const shown = learners.filter((l) => !q || l.full_name.toLowerCase().includes(q))
+
+  const tick = (ok) => (ok ? <span className="tag tag-ok">Done</span> : <span className="tag tag-warn">Pending</span>)
 
   return (
     <div>
-      {notes.map((n) => (
-        <div key={n.id} className="note">
-          <div>
-            <strong>{n.title}</strong>
-            {n.body && <div className="muted">{n.body}</div>}
-          </div>
-          <button className="btn-small" onClick={() => dismiss(n.id)}>Dismiss</button>
-        </div>
-      ))}
+      <p><Link to="/dashboard">← Back to dashboard</Link></p>
 
       <div className="card">
-        <h2>Welcome, {profile?.full_name}</h2>
-        <p className="muted">{school.name} · {school.location}</p>
-        <span className="badge">{isOwner ? 'Headmaster' : 'Teacher'}</span>{' '}
-        {myRoles.length > 0 && <span className="badge badge-info">Class Teacher</span>}{' '}
-        {currentTerm && (
-          <span className="badge badge-info">
-            {currentTerm.academic_years?.name} · {currentTerm.name}
-          </span>
-        )}
-      </div>
-
-      <div className="card" style={{ marginTop: 16 }}>
-        <h3>My Subjects</h3>
-        {groupList.length === 0 ? (
-          <p className="muted">You have not chosen the classes and subjects you teach yet.</p>
-        ) : (
-          groupList.map(([className, info]) => (
-            <div key={className} className="assign-group">
-              <strong>{className}</strong>
-              <div className="chip-row">
-                {info.subjects.sort().map((s) => (
-                  <span key={s} className="chip">{s}</span>
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-        <Link to="/my-subjects" className="btn btn-primary" style={{ marginTop: 8 }}>
-          {groupList.length === 0 ? 'Choose my classes and subjects' : 'Change my classes and subjects'}
-        </Link>
-      </div>
-
-      <div className="cards">
-        <div className="card">
-          <h3>My Class Teacher Role</h3>
-          {myRoles.length > 0 ? (
-            <p>You are class teacher of <strong>{myRoles.map((r) => r.classes?.name).join(', ')}</strong>.</p>
-          ) : (
-            <p className="muted">You are not a class teacher.</p>
-          )}
-          <Link to="/class-teacher" className="btn btn-light">
-            {myRoles.length > 0 ? 'View role' : 'Register as class teacher'}
-          </Link>
-        </div>
-        <div className="card">
-          <h3>Marks Registers</h3>
-          <p className="muted">Open a register and enter marks. Coming in Phase 8.</p>
-        </div>
-        <div className="card">
-          <h3>Drafts and Submitted</h3>
-          <p className="muted">Your saved and submitted marks will appear here.</p>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginTop: 16 }}>
-        <h3>Learner Register</h3>
+        <h2>Class Teacher Workspace</h2>
         <p className="muted">
-          Class teachers add and manage the learners of their own class.
-          Everyone can view learners.
+          {school.name}
+          {term ? ' · ' + term.academic_years?.name + ' · ' + term.name : ''}
         </p>
-        <Link to="/learners" className="btn btn-primary">Open Learner Register</Link>
-      </div>
 
-      <div className="card" style={{ marginTop: 16 }}>
-        <h3>Class Teachers</h3>
-        {sortedClassTeachers.length === 0 ? (
-          <p className="muted">No class teachers have been registered yet.</p>
-        ) : (
-          <ul className="item-list">
-            {sortedClassTeachers.map((r) => (
-              <li key={r.id} className="item">
-                <span><strong>{r.classes?.name}</strong></span>
-                <span>{r.profiles?.full_name}</span>
-              </li>
-            ))}
-          </ul>
+        {!term && <p className="error">The headmaster has not set a current term yet.</p>}
+        {term && term.status === 'closed' && <p className="error">This term is closed. Records are read-only.</p>}
+
+        {classes.length > 0 && (
+          <label className="form-label">Class
+            <select
+              className="select-full"
+              value={classId}
+              onChange={(e) => { setClassId(e.target.value); setMessage(''); setError('') }}
+            >
+              <option value="">-- Choose a class --</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}{myClassIds.includes(c.id) ? ' (my class)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
+
+        {myClassIds.length === 0 && (
+          <p className="muted">
+            You are not a class teacher yet, so you can only view classes.{' '}
+            <Link to="/class-teacher">Register as class teacher</Link>
+          </p>
+        )}
+
+        {message && <p className="success">{message}</p>}
+        {error && <p className="error">{error}</p>}
       </div>
 
-      {isOwner && (
-        <div className="card" style={{ marginTop: 16 }}>
-          <h3>School joining code</h3>
-          {newCode && <p className="success">Your school was created successfully.</p>}
-          <p className="code-box">{school.joining_code}</p>
-          <p className="muted">
-            Share this code with your teachers on WhatsApp. They use it on the
-            "Join a School" page.
-            {!school.joining_code_active && ' (Code is currently disabled.)'}
-          </p>
-        </div>
-      )}
+      {classId && term && (
+        <>
+          <div className="card" style={{ marginTop: 16 }}>
+            <h3>{className}</h3>
+            <p className="muted">
+              Class teacher: <strong>{classTeacherName || 'none yet'}</strong> ·{' '}
+              Learners: <strong>{learners.length}</strong> ·{' '}
+              Total school days: <strong>{totalDays || 'not set'}</strong>
+            </p>
 
-      {isOwner && (
-        <div className="card" style={{ marginTop: 16 }}>
-          <h3>School management</h3>
-          <p className="muted">Set up your school before teachers start entering marks.</p>
-          <div className="term-buttons">
-            <Link to="/school-setup" className="btn btn-primary">Classes &amp; Subjects</Link>
-            <Link to="/academic-calendar" className="btn btn-primary">Academic Calendar</Link>
-            <Link to="/class-teacher-assignments" className="btn btn-primary">Class Teacher Assignments</Link>
-            <Link to="/school-details" className="btn btn-light">School Details</Link>
+            <h3>Subject submission progress</h3>
+            {progress.length === 0 ? (
+              <p className="muted">
+                No teacher has chosen a subject for this class yet. Teachers do this in
+                My Classes and Subjects.
+              </p>
+            ) : (
+              <ul className="item-list">
+                {progress.map((p) => (
+                  <li key={p.subject} className="item">
+                    <span>
+                      <strong>{p.subject}</strong>
+                      <br />
+                      <small className="muted">{p.teachers.join(', ')}</small>
+                    </span>
+                    {p.status === 'submitted' && <span className="tag tag-ok">Submitted</span>}
+                    {p.status === 'draft' && <span className="tag tag-warn">Draft</span>}
+                    {p.status === 'none' && <span className="tag tag-bad">Not started</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-        </div>
+
+          <div className="card" style={{ marginTop: 16 }}>
+            <h3>Report preparation status</h3>
+            <ul className="item-list">
+              <li className="item"><span>All subject marks submitted ({submittedCount} of {progress.length})</span>{tick(marksDone)}</li>
+              <li className="item"><span>Attendance entered for every learner</span>{tick(attendanceDone)}</li>
+              <li className="item"><span>Class teacher remark for every learner</span>{tick(remarksDone)}</li>
+            </ul>
+            <p className={ready ? 'success' : 'muted'} style={{ marginTop: 12 }}>
+              {ready
+                ? 'Everything is complete. This class is ready for report cards (Phase 10).'
+                : 'Report cards and class positions are finalised only when all three are done.'}
+            </p>
+          </div>
+
+          <div className="card" style={{ marginTop: 16 }}>
+            <h3>Attendance and remarks</h3>
+            {!canEdit && (
+              <p className="muted">
+                You can view this class. Only its class teacher can enter attendance and remarks
+                {term.status === 'closed' ? ', and this term is closed.' : '.'}
+              </p>
+            )}
+            <p className="muted">A blank attendance box means “not entered yet”, not zero.</p>
+
+            <div className="toolbar" style={{ marginTop: 0 }}>
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search learner" />
+            </div>
+
+            {learners.length === 0 ? (
+              <p className="muted">No active learners in this class yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th className="sticky-col">Learner</th>
+                      <th>Days present<small>out of {totalDays || '?'}</small></th>
+                      <th>Conduct</th>
+                      <th>Attitude</th>
+                      <th>Interest and talents</th>
+                      <th>Class teacher’s remark</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((l) => {
+                      const r = grid[l.id] || BLANK
+                      return (
+                        <tr key={l.id}>
+                          <td className="sticky-col">{l.full_name}</td>
+                          <td>
+                            <input
+                              className={daysState(r.days) === 'bad' ? 'mark-input cell-bad' : 'mark-input'}
+                              inputMode="numeric"
+                              value={r.days}
+                              disabled={!canEdit}
+                              onChange={(e) => setField(l.id, 'days', e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input className="text-input" maxLength={100} value={r.conduct} disabled={!canEdit}
+                              onChange={(e) => setField(l.id, 'conduct', e.target.value)} />
+                          </td>
+                          <td>
+                            <input className="text-input" maxLength={100} value={r.attitude} disabled={!canEdit}
+                              onChange={(e) => setField(l.id, 'attitude', e.target.value)} />
+                          </td>
+                          <td>
+                            <input className="text-input" maxLength={100} value={r.interest} disabled={!canEdit}
+                              onChange={(e) => setField(l.id, 'interest', e.target.value)} />
+                          </td>
+                          <td>
+                            <input className="text-input wide" maxLength={300} value={r.remark} disabled={!canEdit}
+                              onChange={(e) => setField(l.id, 'remark', e.target.value)} />
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {canEdit && learners.length > 0 && (
+              <div className="term-buttons">
+                <button className="btn btn-primary" disabled={busy} onClick={save}>
+                  {busy ? 'Saving...' : 'Save attendance and remarks'}
+                </button>
+              </div>
+            )}
+          </div>
+        </>
       )}
     </div>
   )
