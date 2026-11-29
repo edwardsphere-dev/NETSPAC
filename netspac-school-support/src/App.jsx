@@ -14,6 +14,9 @@ import ClassTeacherAssignments from './pages/ClassTeacherAssignments.jsx'
 import Learners from './pages/Learners.jsx'
 import AssessmentSetup from './pages/AssessmentSetup.jsx'
 import MarksRegister from './pages/MarksRegister.jsx'
+import MarksPrint from './pages/MarksPrint.jsx'
+import ClassWorkspace from './pages/ClassWorkspace.jsx'
+import Broadsheet from './pages/Broadsheet.jsx'
 
 export default function App() {
   return (
@@ -33,6 +36,9 @@ export default function App() {
         <Route path="/learners" element={<Learners />} />
         <Route path="/assessment-setup" element={<AssessmentSetup />} />
         <Route path="/marks" element={<MarksRegister />} />
+        <Route path="/marks-print" element={<MarksPrint />} />
+        <Route path="/class-workspace" element={<ClassWorkspace />} />
+        <Route path="/broadsheet" element={<Broadsheet />} />
       </Route>
     </Routes>
   )

@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 const BLANK = { days: '', conduct: '', attitude: '', interest: '', remark: '' }
 
 export default function ClassWorkspace() {
-  const { user, school, isOwner, loading } = useAuth()
+  const { user, school, loading } = useAuth()
 
   const [classes, setClasses] = useState([])
   const [myClassIds, setMyClassIds] = useState([])
@@ -78,7 +78,6 @@ export default function ClassWorkspace() {
     setLearners(learnerRows)
     setGrid(g)
 
-    // Subject progress: subjects teachers have chosen for this class
     const ta = await supabase
       .from('teacher_assignments')
       .select('subject_id, user_id, subjects(name)')
@@ -88,7 +87,7 @@ export default function ClassWorkspace() {
       .eq('class_id', classId).eq('term_id', term.id)
 
     const teacherIds = [...new Set((ta.data || []).map((x) => x.user_id))]
-    let names = {}
+    const names = {}
     if (teacherIds.length > 0) {
       const p = await supabase.from('profiles').select('id, full_name').in('id', teacherIds)
       ;(p.data || []).forEach((x) => { names[x.id] = x.full_name })
@@ -102,8 +101,8 @@ export default function ClassWorkspace() {
       bySubject[x.subject_id].teachers.push(names[x.user_id] || 'Teacher')
     })
     const rows = Object.entries(bySubject).map(([subjectId, info]) => {
-      const reg = (regs.data || []).find((r) => r.subject_id === subjectId)
-      return { ...info, status: reg ? reg.status : 'none' }
+      const regRow = (regs.data || []).find((r) => r.subject_id === subjectId)
+      return { ...info, status: regRow ? regRow.status : 'none' }
     })
     rows.sort((a, b) => a.subject.localeCompare(b.subject))
     setProgress(rows)
@@ -118,7 +117,6 @@ export default function ClassWorkspace() {
 
   useEffect(() => { loadBase() }, [loadBase])
 
-  // A class teacher opens straight into their own class
   useEffect(() => {
     if (!classId && myClassIds.length > 0) setClassId(myClassIds[0])
   }, [myClassIds, classId])
@@ -187,7 +185,6 @@ export default function ClassWorkspace() {
     loadClass()
   }
 
-  // ----- readiness -----
   const submittedCount = progress.filter((p) => p.status === 'submitted').length
   const marksDone = progress.length > 0 && submittedCount === progress.length
   const attendanceDone = learners.length > 0 &&
@@ -299,9 +296,7 @@ export default function ClassWorkspace() {
                 {term.status === 'closed' ? ', and this term is closed.' : '.'}
               </p>
             )}
-            <p className="muted">
-              A blank attendance box means “not entered yet”, not zero.
-            </p>
+            <p className="muted">A blank attendance box means “not entered yet”, not zero.</p>
 
             <div className="toolbar" style={{ marginTop: 0 }}>
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search learner" />

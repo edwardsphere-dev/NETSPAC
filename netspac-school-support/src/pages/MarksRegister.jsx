@@ -405,6 +405,15 @@ export default function MarksRegister() {
                 Submitted on {new Date(reg.submitted_at).toLocaleString()}. It is locked.
               </p>
             )}
+
+            {reg.status === 'submitted' && canView && (
+              <div style={{ marginTop: 10 }}>
+                <Link to={'/marks-print?r=' + reg.id} className="btn btn-primary">
+                  Print or download this register
+                </Link>
+              </div>
+            )}
+
             {reg.status === 'submitted' && isOwner && (
               <div style={{ marginTop: 10 }}>
                 <button className="btn btn-light" disabled={busy} onClick={reopen}>

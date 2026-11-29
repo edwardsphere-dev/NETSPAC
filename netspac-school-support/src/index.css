@@ -267,3 +267,26 @@ button.btn { cursor: pointer; font-size: 1rem; font-family: inherit; }
 .tag-ok { background: #e6f5ec; color: var(--green); }
 .tag-warn { background: #fff8e6; color: #8a6100; }
 .tag-bad { background: #fdecec; color: #b42318; }
+/* Class workspace */
+.text-input {
+  width: 150px; padding: 8px; border: 1px solid var(--blue-border); border-radius: 8px;
+  font-size: 0.95rem; font-family: inherit;
+}
+.text-input.wide { width: 260px; }
+.text-input:disabled { background: #f5f7fa; color: var(--text); }
+
+/* Printing */
+.sign-row { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-top: 40px; }
+
+@media print {
+  .header, .footer, .no-print { display: none !important; }
+  .main { max-width: none; padding: 0; }
+  body { background: #fff; }
+  .table th, .table td { white-space: normal; font-size: 11px; padding: 4px; }
+  .table th { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .print-sheet { color: #000; }
+}
+/* Reports */
+.cell-sub { display: block; color: var(--muted); font-size: 0.8em; }
+/* Reports */
+.cell-sub { display: block; color: var(--muted); font-size: 0.8em; }
