@@ -11,7 +11,6 @@ export default function Dashboard() {
   const [myAssignments, setMyAssignments] = useState([])
   const [currentTerm, setCurrentTerm] = useState(null)
   const [classTeachers, setClassTeachers] = useState([])
-  const [notes, setNotes] = useState([])
 
   const load = useCallback(async () => {
     if (!school || !user) return
@@ -37,25 +36,9 @@ export default function Dashboard() {
       .eq('school_id', school.id)
       .eq('status', 'active')
     setClassTeachers(ct || [])
-
-    const { data: n } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('is_read', false)
-      .order('created_at', { ascending: false })
-      .limit(10)
-    setNotes(n || [])
   }, [school, user])
 
-  useEffect(() => {
-    load()
-  }, [load])
-
-  async function dismiss(id) {
-    await supabase.from('notifications').update({ is_read: true }).eq('id', id)
-    load()
-  }
+  useEffect(() => { load() }, [load])
 
   if (loading) return <p>Loading...</p>
   if (!user) return <Navigate to="/login" replace />
@@ -85,16 +68,6 @@ export default function Dashboard() {
 
   return (
     <div>
-      {notes.map((n) => (
-        <div key={n.id} className="note">
-          <div>
-            <strong>{n.title}</strong>
-            {n.body && <div className="muted">{n.body}</div>}
-          </div>
-          <button className="btn-small" onClick={() => dismiss(n.id)}>Dismiss</button>
-        </div>
-      ))}
-
       <div className="card">
         <h2>Welcome, {profile?.full_name}</h2>
         <p className="muted">{school.name} · {school.location}</p>
@@ -105,6 +78,9 @@ export default function Dashboard() {
             {currentTerm.academic_years?.name} · {currentTerm.name}
           </span>
         )}
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Tap <strong>☰ Menu</strong> at the top right to open any feature.
+        </p>
       </div>
 
       <div className="card" style={{ marginTop: 16 }}>
@@ -126,49 +102,6 @@ export default function Dashboard() {
         <Link to="/my-subjects" className="btn btn-primary" style={{ marginTop: 8 }}>
           {groupList.length === 0 ? 'Choose my classes and subjects' : 'Change my classes and subjects'}
         </Link>
-      </div>
-
-      <div className="cards">
-        <div className="card">
-          <h3>My Class Teacher Role</h3>
-          {myRoles.length > 0 ? (
-            <p>You are class teacher of <strong>{myRoles.map((r) => r.classes?.name).join(', ')}</strong>.</p>
-          ) : (
-            <p className="muted">You are not a class teacher.</p>
-          )}
-          <Link to="/class-teacher" className="btn btn-light">
-            {myRoles.length > 0 ? 'View role' : 'Register as class teacher'}
-          </Link>
-        </div>
-        <div className="card">
-          <h3>Marks Registers</h3>
-          <p className="muted">Open a register, enter marks, save drafts, submit, then print.</p>
-          <Link to="/marks" className="btn btn-primary">Open Marks Registers</Link>
-        </div>
-        <div className="card">
-          <h3>Class Teacher Workspace</h3>
-          <p className="muted">Attendance, remarks and subject submission progress.</p>
-          <Link to="/class-workspace" className="btn btn-primary">Open Workspace</Link>
-        </div>
-        <div className="card">
-          <h3>Class Broadsheet</h3>
-          <p className="muted">All subject results, totals and positions for a class.</p>
-          <Link to="/broadsheet" className="btn btn-primary">Open Broadsheet</Link>
-        </div>
-        <div className="card">
-          <h3>Report Cards</h3>
-          <p className="muted">Preview and print terminal reports for a class.</p>
-          <Link to="/report-cards" className="btn btn-primary">Open Report Cards</Link>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginTop: 16 }}>
-        <h3>Learner Register</h3>
-        <p className="muted">
-          Class teachers add and manage the learners of their own class.
-          Everyone can view learners.
-        </p>
-        <Link to="/learners" className="btn btn-primary">Open Learner Register</Link>
       </div>
 
       <div className="card" style={{ marginTop: 16 }}>
@@ -197,21 +130,6 @@ export default function Dashboard() {
             "Join a School" page.
             {!school.joining_code_active && ' (Code is currently disabled.)'}
           </p>
-        </div>
-      )}
-
-      {isOwner && (
-        <div className="card" style={{ marginTop: 16 }}>
-          <h3>School management</h3>
-          <p className="muted">Set up your school before teachers start entering marks.</p>
-          <div className="term-buttons">
-            <Link to="/school-setup" className="btn btn-primary">Classes &amp; Subjects</Link>
-            <Link to="/academic-calendar" className="btn btn-primary">Academic Calendar</Link>
-            <Link to="/class-teacher-assignments" className="btn btn-primary">Class Teacher Assignments</Link>
-            <Link to="/assessment-setup" className="btn btn-primary">Assessment Setup</Link>
-            <Link to="/headteacher-remarks" className="btn btn-primary">Headteacher Remarks</Link>
-            <Link to="/school-details" className="btn btn-light">School Details</Link>
-          </div>
         </div>
       )}
     </div>

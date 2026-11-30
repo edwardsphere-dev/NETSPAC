@@ -1,5 +1,7 @@
 import { Link, Navigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
+import ReportPreview from '../components/ReportPreview.jsx'
+import PeopleIllustration from '../components/PeopleIllustration.jsx'
 
 export default function Home() {
   const { user, loading } = useAuth()
@@ -19,7 +21,19 @@ export default function Home() {
         <div className="hero-buttons">
           <Link to="/register-school" className="btn btn-primary">Register Your School</Link>
           <Link to="/join-school" className="btn btn-light">I'm a Teacher: Join a School</Link>
+          <Link to="/login" className="btn btn-light">Login</Link>
         </div>
+      </section>
+
+      <section className="home-visuals">
+        <figure className="visual-card">
+          <ReportPreview />
+          <figcaption>Your school’s own report card, printed in one click</figcaption>
+        </figure>
+        <figure className="visual-card">
+          <PeopleIllustration />
+          <figcaption>Teachers and learners, working together</figcaption>
+        </figure>
       </section>
 
       <section className="cards">

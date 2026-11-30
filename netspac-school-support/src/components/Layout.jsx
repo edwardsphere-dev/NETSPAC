@@ -1,13 +1,24 @@
-import { useState } from 'react'
-import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom'
+import { useState, useEffect } from 'react'
+import { NavLink, Outlet, Link, useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase.js'
 import { useAuth } from '../context/AuthContext.jsx'
+import NotificationBell from './NotificationBell.jsx'
+
+function Item({ to, children }) {
+  return <Link to={to} className="menu-item">{children}</Link>
+}
 
 export default function Layout() {
   const [menuOpen, setMenuOpen] = useState(false)
-  const closeMenu = () => setMenuOpen(false)
-  const { user, profile, school, signOut } = useAuth()
+  const [navOpen, setNavOpen] = useState(false)
+  const { user, profile, school, isOwner, signOut } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
+
+  useEffect(() => {
+    setMenuOpen(false)
+    setNavOpen(false)
+  }, [location.pathname])
 
   const avatarUrl = profile?.avatar_path
     ? supabase.storage.from('avatars').getPublicUrl(profile.avatar_path).data.publicUrl
@@ -15,7 +26,7 @@ export default function Layout() {
   const initial = (profile?.full_name || '?').charAt(0).toUpperCase()
 
   async function handleLogout() {
-    closeMenu()
+    setMenuOpen(false)
     await signOut()
     navigate('/')
   }
@@ -24,7 +35,7 @@ export default function Layout() {
     <div className="app">
       <header className="header">
         <div className="header-inner">
-          <Link to={user ? '/dashboard' : '/'} className="brand" onClick={closeMenu}>
+          <Link to={user ? '/dashboard' : '/'} className="brand">
             <span className="logo">N</span>
             <span className="brand-text">
               <strong>Netspac School Support</strong>
@@ -32,42 +43,72 @@ export default function Layout() {
             </span>
           </Link>
 
-          <button
-            className="menu-button"
-            onClick={() => setMenuOpen(!menuOpen)}
-            aria-label="Toggle menu"
-          >
-            ☰
-          </button>
-
-          <nav className={menuOpen ? 'nav open' : 'nav'}>
-            {user ? (
-              <>
-                <NavLink to="/dashboard" onClick={closeMenu}>Dashboard</NavLink>
-                {school && <NavLink to="/chat" onClick={closeMenu}>Chat</NavLink>}
-                <NavLink to="/profile" onClick={closeMenu} className="nav-profile">
-                  {avatarUrl ? (
-                    <img src={avatarUrl} alt="" className="avatar-small" />
-                  ) : (
-                    <span className="avatar-small avatar-letter">{initial}</span>
-                  )}
-                  Profile
-                </NavLink>
-                <button className="nav-logout" onClick={handleLogout}>Logout</button>
-              </>
-            ) : (
-              <>
-                <NavLink to="/" end onClick={closeMenu}>Home</NavLink>
-                <NavLink to="/login" onClick={closeMenu}>Login</NavLink>
-                <NavLink to="/join-school" onClick={closeMenu}>Join a School</NavLink>
-                <NavLink to="/register-school" className="nav-cta" onClick={closeMenu}>
-                  Register School
-                </NavLink>
-              </>
-            )}
-          </nav>
+          {user ? (
+            <div className="header-right">
+              {school && <NotificationBell />}
+              <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)}>
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt="" className="avatar-small" />
+                ) : (
+                  <span className="avatar-small avatar-letter">{initial}</span>
+                )}
+                ☰ Menu
+              </button>
+            </div>
+          ) : (
+            <>
+              <button className="menu-button" onClick={() => setNavOpen(!navOpen)} aria-label="Toggle menu">☰</button>
+              <nav className={navOpen ? 'nav open' : 'nav'}>
+                <NavLink to="/" end>Home</NavLink>
+                <NavLink to="/login">Login</NavLink>
+                <NavLink to="/join-school">Join a School</NavLink>
+                <NavLink to="/register-school" className="nav-cta">Register School</NavLink>
+              </nav>
+            </>
+          )}
         </div>
       </header>
+
+      {user && menuOpen && (
+        <>
+          <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
+          <div className="menu-panel">
+            <Item to="/dashboard">🏠 Dashboard</Item>
+            <Item to="/profile">👤 My Profile</Item>
+
+            {school && (
+              <>
+                <Item to="/chat">💬 School Chat</Item>
+
+                <div className="menu-title">Teaching</div>
+                <Item to="/my-subjects">My Classes and Subjects</Item>
+                <Item to="/marks">Marks Registers</Item>
+
+                <div className="menu-title">Class teacher</div>
+                <Item to="/class-teacher">Class Teacher Role</Item>
+                <Item to="/learners">Learner Register</Item>
+                <Item to="/class-workspace">Class Workspace</Item>
+                <Item to="/broadsheet">Class Broadsheet</Item>
+                <Item to="/report-cards">Report Cards</Item>
+
+                {isOwner && (
+                  <>
+                    <div className="menu-title">School management</div>
+                    <Item to="/school-setup">Classes and Subjects</Item>
+                    <Item to="/academic-calendar">Academic Calendar</Item>
+                    <Item to="/class-teacher-assignments">Class Teacher Assignments</Item>
+                    <Item to="/assessment-setup">Assessment Setup</Item>
+                    <Item to="/headteacher-remarks">Headteacher Remarks</Item>
+                    <Item to="/school-details">School Details</Item>
+                  </>
+                )}
+              </>
+            )}
+
+            <button className="menu-logout" onClick={handleLogout}>Logout</button>
+          </div>
+        </>
+      )}
 
       <main className="main">
         <Outlet />

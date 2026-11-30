@@ -1,7 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Navigate, Link } from 'react-router-dom'
+import { Navigate, Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase.js'
 import { useAuth } from '../context/AuthContext.jsx'
+import CameraCapture from '../components/CameraCapture.jsx'
+
+const MAX_FILE = 5 * 1024 * 1024
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 
 function timeText(t) {
   return new Date(t).toLocaleString(undefined, {
@@ -9,16 +13,42 @@ function timeText(t) {
   })
 }
 
+function fileName(ext) {
+  return Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext
+}
+
 export default function Chat() {
   const { user, school, isOwner, loading } = useAuth()
+  const [params] = useSearchParams()
 
   const [channels, setChannels] = useState([{ key: 'staff', name: 'Staff Room' }])
-  const [channelKey, setChannelKey] = useState('staff')
+  const [channelKey, setChannelKey] = useState(params.get('c') || 'staff')
   const [messages, setMessages] = useState([])
+  const [people, setPeople] = useState({})
+  const [reactions, setReactions] = useState([])
+  const [options, setOptions] = useState([])
+  const [votes, setVotes] = useState([])
+  const [urls, setUrls] = useState({})
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const [showPoll, setShowPoll] = useState(false)
+  const [pollQ, setPollQ] = useState('')
+  const [pollOpts, setPollOpts] = useState(['', ''])
+
+  const [recording, setRecording] = useState(false)
+  const [seconds, setSeconds] = useState(0)
+  const [clip, setClip] = useState(null)
+  const [showCamera, setShowCamera] = useState(false)
+
   const bottomRef = useRef(null)
+  const urlCache = useRef({})
+  const recorderRef = useRef(null)
+  const chunksRef = useRef([])
+  const streamRef = useRef(null)
+  const timerRef = useRef(null)
+  const fallbackCamRef = useRef(null)
 
   const loadChannels = useCallback(async () => {
     if (!school || !user) return
@@ -27,7 +57,7 @@ export default function Chat() {
       .from('classes').select('id, name')
       .eq('school_id', school.id).eq('is_active', true)
       .order('sort_order').order('name')
-    if (c.error) return
+    if (c.error) { setError(c.error.message); return }
 
     let allowed = c.data
     if (!isOwner) {
@@ -52,9 +82,10 @@ export default function Chat() {
 
   const loadMessages = useCallback(async () => {
     if (!school) return
+
     let query = supabase
       .from('chat_messages')
-      .select('id, body, created_at, sender_id, profiles(full_name, avatar_path)')
+      .select('id, body, kind, media_path, created_at, sender_id')
       .eq('school_id', school.id)
       .order('created_at', { ascending: false })
       .limit(100)
@@ -62,81 +93,291 @@ export default function Chat() {
 
     const { data, error: loadError } = await query
     if (loadError) {
-      setError(loadError.message)
+      setError('Could not load messages: ' + loadError.message)
       return
     }
+
+    const msgIds = data.map((m) => m.id)
+    const senderIds = [...new Set(data.map((m) => m.sender_id))]
+    const pollIds = data.filter((m) => m.kind === 'poll').map((m) => m.id)
+
+    if (senderIds.length > 0) {
+      const p = await supabase.from('profiles').select('id, full_name, avatar_path').in('id', senderIds)
+      if (!p.error) {
+        const map = {}
+        p.data.forEach((x) => { map[x.id] = x })
+        setPeople((old) => ({ ...old, ...map }))
+      }
+    }
+
+    if (msgIds.length > 0) {
+      const r = await supabase.from('chat_reactions').select('message_id, user_id, value').in('message_id', msgIds)
+      setReactions(r.error ? [] : r.data)
+    } else {
+      setReactions([])
+    }
+
+    if (pollIds.length > 0) {
+      const o = await supabase
+        .from('chat_poll_options').select('id, message_id, label, sort_order')
+        .in('message_id', pollIds).order('sort_order')
+      const v = await supabase.from('chat_poll_votes').select('message_id, user_id, option_id').in('message_id', pollIds)
+      setOptions(o.error ? [] : o.data)
+      setVotes(v.error ? [] : v.data)
+    } else {
+      setOptions([])
+      setVotes([])
+    }
+
+    const missing = data.filter((m) => m.media_path && !urlCache.current[m.media_path]).map((m) => m.media_path)
+    if (missing.length > 0) {
+      const signed = await supabase.storage.from('chat-media').createSignedUrls(missing, 3600)
+      if (!signed.error) {
+        signed.data.forEach((s) => { if (s.signedUrl) urlCache.current[s.path] = s.signedUrl })
+      }
+    }
+    setUrls({ ...urlCache.current })
     setMessages([...data].reverse())
   }, [school, channelKey])
 
+  const markRead = useCallback(async (list) => {
+    if (!school || !user || list.length === 0) return
+    const latest = list[list.length - 1].created_at
+    const { error: readError } = await supabase.from('chat_reads').upsert(
+      { user_id: user.id, school_id: school.id, channel_key: channelKey, last_read_at: latest },
+      { onConflict: 'user_id,school_id,channel_key' }
+    )
+    if (readError) console.error('Could not save read time:', readError.message)
+    window.dispatchEvent(new Event('chat-read'))
+  }, [school, user, channelKey])
+
   useEffect(() => { loadChannels() }, [loadChannels])
   useEffect(() => { loadMessages() }, [loadMessages])
+  useEffect(() => { markRead(messages) }, [messages, markRead])
 
-  // Live updates
   useEffect(() => {
     if (!school) return
     const live = supabase
       .channel('chat-' + school.id)
-      .on(
-        'postgres_changes',
+      .on('postgres_changes',
         { event: '*', schema: 'public', table: 'chat_messages', filter: 'school_id=eq.' + school.id },
-        () => loadMessages()
-      )
+        () => loadMessages())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_reactions' }, () => loadMessages())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_poll_votes' }, () => loadMessages())
       .subscribe()
     return () => { supabase.removeChannel(live) }
   }, [school, loadMessages])
 
-  // Fallback refresh every 20 seconds
   useEffect(() => {
-    const timer = setInterval(loadMessages, 20000)
+    const timer = setInterval(loadMessages, 15000)
     return () => clearInterval(timer)
   }, [loadMessages])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages.length])
+
+  useEffect(() => {
+    if (recording && seconds >= 120) stopRecording()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seconds, recording])
+
+  useEffect(() => {
+    return () => {
+      clearInterval(timerRef.current)
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop())
+    }
+  }, [])
 
   if (loading) return <p>Loading...</p>
   if (!user) return <Navigate to="/login" replace />
   if (!school) return <Navigate to="/dashboard" replace />
 
-  async function send(event) {
+  const classId = channelKey === 'staff' ? null : channelKey
+
+  async function sendText(event) {
     event.preventDefault()
     setError('')
     const body = text.trim()
     if (!body) return
-    if (body.length > 1000) {
-      setError('Please keep a message under 1,000 characters.')
-      return
-    }
 
     setBusy(true)
     const { error: insertError } = await supabase.from('chat_messages').insert({
-      school_id: school.id,
-      class_id: channelKey === 'staff' ? null : channelKey,
-      sender_id: user.id,
-      body,
+      school_id: school.id, class_id: classId, sender_id: user.id, body, kind: 'text',
     })
     setBusy(false)
 
     if (insertError) {
-      setError(insertError.message)
+      setError('Message not sent: ' + insertError.message)
       return
     }
     setText('')
     loadMessages()
   }
 
+  async function sendMedia(kind, blob, type, ext) {
+    setError('')
+    if (blob.size > MAX_FILE) {
+      setError('That file is too big. Please keep it under 5 MB.')
+      return false
+    }
+    const path = school.id + '/' + channelKey + '/' + fileName(ext)
+
+    setBusy(true)
+    const up = await supabase.storage.from('chat-media').upload(path, blob, { contentType: type })
+    if (up.error) {
+      setBusy(false)
+      setError('Upload failed: ' + up.error.message)
+      return false
+    }
+    const { error: insertError } = await supabase.from('chat_messages').insert({
+      school_id: school.id, class_id: classId, sender_id: user.id,
+      kind, media_path: path, body: kind === 'image' ? text.trim().slice(0, 1000) : '',
+    })
+    setBusy(false)
+
+    if (insertError) {
+      setError('Message not sent: ' + insertError.message)
+      return false
+    }
+    if (kind === 'image') setText('')
+    loadMessages()
+    return true
+  }
+
+  async function pickImage(event) {
+    const file = event.target.files[0]
+    event.target.value = ''
+    if (!file) return
+    if (!IMAGE_TYPES.includes(file.type)) {
+      setError('Please choose a PNG, JPG or WebP picture.')
+      return
+    }
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
+    await sendMedia('image', file, file.type, ext)
+  }
+
+  function openCamera() {
+    setError('')
+    if (navigator.mediaDevices?.getUserMedia) {
+      setShowCamera(true)
+    } else if (fallbackCamRef.current) {
+      fallbackCamRef.current.click()
+    } else {
+      setError('This browser cannot open the camera.')
+    }
+  }
+
+  async function cameraPhoto(blob) {
+    setShowCamera(false)
+    await sendMedia('image', blob, 'image/jpeg', 'jpg')
+  }
+
+  async function startRecording() {
+    setError('')
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('This browser cannot record audio. Try Chrome or Safari on your phone.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      streamRef.current = stream
+      const mime = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t)) || ''
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      chunksRef.current = []
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data) }
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const type = (rec.mimeType || mime || 'audio/webm').split(';')[0]
+        const blob = new Blob(chunksRef.current, { type })
+        setClip({ blob, url: URL.createObjectURL(blob), type })
+      }
+      rec.start()
+      recorderRef.current = rec
+      setRecording(true)
+      setSeconds(0)
+      timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000)
+    } catch (e) {
+      setError('Microphone not available. Please allow microphone access in your browser.')
+    }
+  }
+
+  function stopRecording() {
+    clearInterval(timerRef.current)
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop()
+    setRecording(false)
+  }
+
+  async function sendClip() {
+    const ext = clip.type.includes('mp4') ? 'm4a' : clip.type.includes('ogg') ? 'ogg' : 'webm'
+    const ok = await sendMedia('audio', clip.blob, clip.type, ext)
+    if (ok) {
+      URL.revokeObjectURL(clip.url)
+      setClip(null)
+    }
+  }
+
+  function discardClip() {
+    URL.revokeObjectURL(clip.url)
+    setClip(null)
+  }
+
+  async function react(m, value) {
+    setError('')
+    const mine = reactions.find((r) => r.message_id === m.id && r.user_id === user.id)
+    let result
+    if (mine && mine.value === value) {
+      result = await supabase.from('chat_reactions').delete().eq('message_id', m.id).eq('user_id', user.id)
+    } else {
+      result = await supabase.from('chat_reactions').upsert(
+        { message_id: m.id, user_id: user.id, value },
+        { onConflict: 'message_id,user_id' }
+      )
+    }
+    if (result.error) setError(result.error.message)
+    loadMessages()
+  }
+
+  async function vote(m, optionId) {
+    setError('')
+    const { error: voteError } = await supabase.from('chat_poll_votes').upsert(
+      { message_id: m.id, user_id: user.id, option_id: optionId },
+      { onConflict: 'message_id,user_id' }
+    )
+    if (voteError) setError(voteError.message)
+    loadMessages()
+  }
+
+  async function createPoll(event) {
+    event.preventDefault()
+    setError('')
+    const clean = pollOpts.map((o) => o.trim()).filter(Boolean)
+    if (!pollQ.trim()) { setError('Please type the poll question.'); return }
+    if (clean.length < 2) { setError('Please give at least 2 options.'); return }
+
+    setBusy(true)
+    const { error: rpcError } = await supabase.rpc('create_poll', {
+      p_school_id: school.id, p_class_id: classId, p_question: pollQ, p_options: clean,
+    })
+    setBusy(false)
+
+    if (rpcError) { setError(rpcError.message); return }
+    setPollQ('')
+    setPollOpts(['', ''])
+    setShowPoll(false)
+    loadMessages()
+  }
+
   async function remove(id) {
     if (!window.confirm('Delete this message?')) return
     const { error: deleteError } = await supabase.from('chat_messages').delete().eq('id', id)
-    if (deleteError) {
-      setError(deleteError.message)
-      return
-    }
+    if (deleteError) { setError(deleteError.message); return }
     loadMessages()
   }
 
   const current = channels.find((c) => c.key === channelKey)
+  const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
+  const ss = String(seconds % 60).padStart(2, '0')
 
   return (
     <div>
@@ -145,8 +386,8 @@ export default function Chat() {
       <div className="card">
         <h2>School Chat</h2>
         <p className="muted">
-          {school.name}. Messages stay inside this app. Please keep them professional
-          and do not share learners’ private details.
+          {school.name}. Messages stay inside this app. A class chat is seen only by
+          the teachers of that class. Please do not share learners’ private details.
         </p>
 
         <div className="chat-tabs">
@@ -154,7 +395,7 @@ export default function Chat() {
             <button
               key={c.key}
               className={c.key === channelKey ? 'chat-tab on' : 'chat-tab'}
-              onClick={() => { setChannelKey(c.key); setError('') }}
+              onClick={() => { setChannelKey(c.key); setError(''); setMessages([]); setShowPoll(false) }}
             >
               {c.name}
             </button>
@@ -169,10 +410,19 @@ export default function Chat() {
           {messages.length === 0 && <p className="muted">No messages yet. Say hello.</p>}
           {messages.map((m) => {
             const mine = m.sender_id === user.id
-            const avatar = m.profiles?.avatar_path
-              ? supabase.storage.from('avatars').getPublicUrl(m.profiles.avatar_path).data.publicUrl
+            const who = people[m.sender_id]
+            const avatar = who?.avatar_path
+              ? supabase.storage.from('avatars').getPublicUrl(who.avatar_path).data.publicUrl
               : ''
-            const initial = (m.profiles?.full_name || '?').charAt(0).toUpperCase()
+            const initial = (who?.full_name || '?').charAt(0).toUpperCase()
+            const likes = reactions.filter((r) => r.message_id === m.id && r.value === 'like')
+            const dislikes = reactions.filter((r) => r.message_id === m.id && r.value === 'dislike')
+            const myReaction = reactions.find((r) => r.message_id === m.id && r.user_id === user.id)
+
+            const pollOptions = options.filter((o) => o.message_id === m.id)
+            const pollVotes = votes.filter((v) => v.message_id === m.id)
+            const myVote = pollVotes.find((v) => v.user_id === user.id)
+
             return (
               <div key={m.id} className={mine ? 'msg mine' : 'msg'}>
                 {avatar ? (
@@ -182,13 +432,63 @@ export default function Chat() {
                 )}
                 <div className="msg-bubble">
                   <div className="msg-meta">
-                    <strong>{m.profiles?.full_name || 'Teacher'}</strong>
+                    <strong>{who?.full_name || 'Teacher'}</strong>
                     <small>{timeText(m.created_at)}</small>
                   </div>
-                  <div className="msg-text">{m.body}</div>
-                  {(mine || isOwner) && (
-                    <button className="msg-del" onClick={() => remove(m.id)}>Delete</button>
+
+                  {m.kind === 'image' && (
+                    urls[m.media_path]
+                      ? <img src={urls[m.media_path]} alt="Shared" className="msg-img" />
+                      : <p className="muted">Loading picture...</p>
                   )}
+                  {m.kind === 'audio' && (
+                    urls[m.media_path]
+                      ? <audio controls src={urls[m.media_path]} className="msg-audio" />
+                      : <p className="muted">Loading voice note...</p>
+                  )}
+                  {m.kind === 'poll' && (
+                    <div className="poll">
+                      <div className="poll-q">📊 {m.body}</div>
+                      {pollOptions.map((o) => {
+                        const count = pollVotes.filter((v) => v.option_id === o.id).length
+                        const pct = pollVotes.length ? Math.round((count / pollVotes.length) * 100) : 0
+                        const chosen = myVote && myVote.option_id === o.id
+                        return (
+                          <button
+                            key={o.id}
+                            className={chosen ? 'poll-opt chosen' : 'poll-opt'}
+                            onClick={() => vote(m, o.id)}
+                          >
+                            <span className="poll-bar" style={{ width: pct + '%' }} />
+                            <span className="poll-label">{chosen ? '✔ ' : ''}{o.label}</span>
+                            <span className="poll-count">{count} · {pct}%</span>
+                          </button>
+                        )
+                      })}
+                      <small className="muted">
+                        {pollVotes.length} vote{pollVotes.length === 1 ? '' : 's'}. Tap another option to change your vote.
+                      </small>
+                    </div>
+                  )}
+                  {m.kind !== 'poll' && m.body && <div className="msg-text">{m.body}</div>}
+
+                  <div className="msg-actions">
+                    <button
+                      className={myReaction?.value === 'like' ? 'react on' : 'react'}
+                      onClick={() => react(m, 'like')}
+                    >
+                      👍 {likes.length > 0 ? likes.length : ''}
+                    </button>
+                    <button
+                      className={myReaction?.value === 'dislike' ? 'react on' : 'react'}
+                      onClick={() => react(m, 'dislike')}
+                    >
+                      👎 {dislikes.length > 0 ? dislikes.length : ''}
+                    </button>
+                    {(mine || isOwner) && (
+                      <button className="msg-del" onClick={() => remove(m.id)}>Delete</button>
+                    )}
+                  </div>
                 </div>
               </div>
             )
@@ -198,7 +498,74 @@ export default function Chat() {
 
         {error && <p className="error" style={{ marginTop: 10 }}>{error}</p>}
 
-        <form onSubmit={send} className="chat-form">
+        {showPoll && (
+          <form onSubmit={createPoll} className="poll-form">
+            <strong>New poll</strong>
+            <input value={pollQ} onChange={(e) => setPollQ(e.target.value)} placeholder="Question" maxLength={300} />
+            {pollOpts.map((o, i) => (
+              <input
+                key={i}
+                value={o}
+                maxLength={100}
+                placeholder={'Option ' + (i + 1)}
+                onChange={(e) => setPollOpts(pollOpts.map((x, j) => (j === i ? e.target.value : x)))}
+              />
+            ))}
+            <div className="term-buttons" style={{ marginTop: 0 }}>
+              {pollOpts.length < 6 && (
+                <button type="button" className="btn btn-light" onClick={() => setPollOpts([...pollOpts, ''])}>
+                  Add option
+                </button>
+              )}
+              <button type="submit" className="btn btn-primary" disabled={busy}>Post poll</button>
+              <button type="button" className="btn btn-light" onClick={() => setShowPoll(false)}>Cancel</button>
+            </div>
+          </form>
+        )}
+
+        {recording && (
+          <div className="rec-bar">
+            🔴 Recording {mm}:{ss}
+            <button type="button" className="btn btn-primary" onClick={stopRecording}>Stop</button>
+          </div>
+        )}
+
+        {clip && (
+          <div className="rec-bar">
+            <audio controls src={clip.url} className="msg-audio" />
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={sendClip}>Send voice note</button>
+            <button type="button" className="btn btn-light" onClick={discardClip}>Discard</button>
+          </div>
+        )}
+
+        <form onSubmit={sendText} className="chat-form">
+          <label className="icon-btn" title="Send a picture or file">
+            📎
+            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={pickImage} hidden />
+          </label>
+          <button type="button" className="icon-btn" title="Take a photo with the camera" onClick={openCamera}>
+            📷
+          </button>
+          <input
+            ref={fallbackCamRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={pickImage}
+            hidden
+          />
+          <button
+            type="button"
+            className="icon-btn"
+            title="Record a voice note"
+            onClick={startRecording}
+            disabled={recording || !!clip}
+          >
+            🎤
+          </button>
+          <button type="button" className="icon-btn" title="Create a poll" onClick={() => setShowPoll(!showPoll)}>
+            📊
+          </button>
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -208,6 +575,8 @@ export default function Chat() {
           <button type="submit" className="btn btn-primary" disabled={busy}>Send</button>
         </form>
       </div>
+
+      {showCamera && <CameraCapture onCapture={cameraPhoto} onClose={() => setShowCamera(false)} />}
     </div>
   )
 }
