@@ -4,8 +4,21 @@ import { supabase } from '../lib/supabase.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import CameraCapture from '../components/CameraCapture.jsx'
 
-const MAX_FILE = 5 * 1024 * 1024
+const MAX_IMAGE = 5 * 1024 * 1024
+const MAX_FILE = 10 * 1024 * 1024
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const DOC_TYPES = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+  csv: 'text/csv',
+}
+const DOC_ACCEPT = Object.keys(DOC_TYPES).map((e) => '.' + e).join(',')
 
 function timeText(t) {
   return new Date(t).toLocaleString(undefined, {
@@ -41,6 +54,7 @@ export default function Chat() {
   const [seconds, setSeconds] = useState(0)
   const [clip, setClip] = useState(null)
   const [showCamera, setShowCamera] = useState(false)
+  const [lightbox, setLightbox] = useState('')
 
   const bottomRef = useRef(null)
   const urlCache = useRef({})
@@ -85,7 +99,7 @@ export default function Chat() {
 
     let query = supabase
       .from('chat_messages')
-      .select('id, body, kind, media_path, created_at, sender_id')
+      .select('id, body, kind, media_path, file_name, created_at, sender_id')
       .eq('school_id', school.id)
       .order('created_at', { ascending: false })
       .limit(100)
@@ -129,13 +143,25 @@ export default function Chat() {
       setVotes([])
     }
 
-    const missing = data.filter((m) => m.media_path && !urlCache.current[m.media_path]).map((m) => m.media_path)
+    // Links for pictures and voice notes
+    const missing = data
+      .filter((m) => m.media_path && m.kind !== 'file' && !urlCache.current[m.media_path])
+      .map((m) => m.media_path)
     if (missing.length > 0) {
       const signed = await supabase.storage.from('chat-media').createSignedUrls(missing, 3600)
       if (!signed.error) {
         signed.data.forEach((s) => { if (s.signedUrl) urlCache.current[s.path] = s.signedUrl })
       }
     }
+
+    // Download links for documents
+    const files = data.filter((m) => m.kind === 'file' && m.media_path && !urlCache.current['dl:' + m.media_path])
+    for (const m of files) {
+      const s = await supabase.storage.from('chat-media')
+        .createSignedUrl(m.media_path, 3600, { download: m.file_name || true })
+      if (!s.error) urlCache.current['dl:' + m.media_path] = s.data.signedUrl
+    }
+
     setUrls({ ...urlCache.current })
     setMessages([...data].reverse())
   }, [school, channelKey])
@@ -189,6 +215,14 @@ export default function Chat() {
     }
   }, [])
 
+  // Close the big picture with the Escape key
+  useEffect(() => {
+    if (!lightbox) return
+    const onKey = (e) => { if (e.key === 'Escape') setLightbox('') }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox])
+
   if (loading) return <p>Loading...</p>
   if (!user) return <Navigate to="/login" replace />
   if (!school) return <Navigate to="/dashboard" replace />
@@ -215,10 +249,11 @@ export default function Chat() {
     loadMessages()
   }
 
-  async function sendMedia(kind, blob, type, ext) {
+  async function sendMedia(kind, blob, type, ext, name) {
     setError('')
-    if (blob.size > MAX_FILE) {
-      setError('That file is too big. Please keep it under 5 MB.')
+    const limit = kind === 'file' ? MAX_FILE : MAX_IMAGE
+    if (blob.size > limit) {
+      setError('That file is too big. The limit is ' + (limit / 1024 / 1024) + ' MB.')
       return false
     }
     const path = school.id + '/' + channelKey + '/' + fileName(ext)
@@ -232,7 +267,8 @@ export default function Chat() {
     }
     const { error: insertError } = await supabase.from('chat_messages').insert({
       school_id: school.id, class_id: classId, sender_id: user.id,
-      kind, media_path: path, body: kind === 'image' ? text.trim().slice(0, 1000) : '',
+      kind, media_path: path, file_name: name || null,
+      body: kind === 'image' ? text.trim().slice(0, 1000) : '',
     })
     setBusy(false)
 
@@ -250,11 +286,23 @@ export default function Chat() {
     event.target.value = ''
     if (!file) return
     if (!IMAGE_TYPES.includes(file.type)) {
-      setError('Please choose a PNG, JPG or WebP picture.')
+      setError('Please choose a PNG, JPG or WebP picture. For other files, use the 📄 button.')
       return
     }
     const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
     await sendMedia('image', file, file.type, ext)
+  }
+
+  async function pickDocument(event) {
+    const file = event.target.files[0]
+    event.target.value = ''
+    if (!file) return
+    const ext = (file.name.split('.').pop() || '').toLowerCase()
+    if (!DOC_TYPES[ext]) {
+      setError('That file type is not allowed. You can send PDF, Word, Excel, PowerPoint, TXT or CSV files.')
+      return
+    }
+    await sendMedia('file', file, DOC_TYPES[ext], ext, file.name)
   }
 
   function openCamera() {
@@ -438,13 +486,30 @@ export default function Chat() {
 
                   {m.kind === 'image' && (
                     urls[m.media_path]
-                      ? <img src={urls[m.media_path]} alt="Shared" className="msg-img" />
+                      ? (
+                        <img
+                          src={urls[m.media_path]}
+                          alt="Shared"
+                          className="msg-img clickable"
+                          title="Tap to open"
+                          onClick={() => setLightbox(urls[m.media_path])}
+                        />
+                      )
                       : <p className="muted">Loading picture...</p>
                   )}
                   {m.kind === 'audio' && (
                     urls[m.media_path]
                       ? <audio controls src={urls[m.media_path]} className="msg-audio" />
                       : <p className="muted">Loading voice note...</p>
+                  )}
+                  {m.kind === 'file' && (
+                    <div className="file-card">
+                      <span className="file-icon">📄</span>
+                      <span className="file-name">{m.file_name || 'Document'}</span>
+                      {urls['dl:' + m.media_path]
+                        ? <a className="btn-small" href={urls['dl:' + m.media_path]}>Download</a>
+                        : <small className="muted">Preparing...</small>}
+                    </div>
                   )}
                   {m.kind === 'poll' && (
                     <div className="poll">
@@ -539,9 +604,13 @@ export default function Chat() {
         )}
 
         <form onSubmit={sendText} className="chat-form">
-          <label className="icon-btn" title="Send a picture or file">
+          <label className="icon-btn" title="Send a picture">
             📎
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={pickImage} hidden />
+          </label>
+          <label className="icon-btn" title="Send a document (PDF, Word, Excel...)">
+            📄
+            <input type="file" accept={DOC_ACCEPT} onChange={pickDocument} hidden />
           </label>
           <button type="button" className="icon-btn" title="Take a photo with the camera" onClick={openCamera}>
             📷
@@ -577,6 +646,16 @@ export default function Chat() {
       </div>
 
       {showCamera && <CameraCapture onCapture={cameraPhoto} onClose={() => setShowCamera(false)} />}
+
+      {lightbox && (
+        <div className="lightbox" onClick={() => setLightbox('')}>
+          <div className="lightbox-bar" onClick={(e) => e.stopPropagation()}>
+            <a href={lightbox} target="_blank" rel="noreferrer" className="btn btn-light">Open in new tab</a>
+            <button type="button" className="btn btn-primary" onClick={() => setLightbox('')}>Close ✕</button>
+          </div>
+          <img src={lightbox} alt="Large view" className="lightbox-img" onClick={(e) => e.stopPropagation()} />
+        </div>
+      )}
     </div>
   )
 }
