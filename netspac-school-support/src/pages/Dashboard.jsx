@@ -1,11 +1,10 @@
 import { useEffect, useState, useCallback } from 'react'
-import { useNavigate, useLocation, Link } from 'react-router-dom'
+import { Navigate, useLocation, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase.js'
 import { useAuth } from '../context/AuthContext.jsx'
 
 export default function Dashboard() {
   const { user, profile, school, isOwner, loading } = useAuth()
-  const navigate = useNavigate()
   const location = useLocation()
   const newCode = location.state?.newCode
 
@@ -156,6 +155,11 @@ export default function Dashboard() {
           <p className="muted">All subject results, totals and positions for a class.</p>
           <Link to="/broadsheet" className="btn btn-primary">Open Broadsheet</Link>
         </div>
+        <div className="card">
+          <h3>Report Cards</h3>
+          <p className="muted">Preview and print terminal reports for a class.</p>
+          <Link to="/report-cards" className="btn btn-primary">Open Report Cards</Link>
+        </div>
       </div>
 
       <div className="card" style={{ marginTop: 16 }}>
@@ -205,6 +209,7 @@ export default function Dashboard() {
             <Link to="/academic-calendar" className="btn btn-primary">Academic Calendar</Link>
             <Link to="/class-teacher-assignments" className="btn btn-primary">Class Teacher Assignments</Link>
             <Link to="/assessment-setup" className="btn btn-primary">Assessment Setup</Link>
+            <Link to="/headteacher-remarks" className="btn btn-primary">Headteacher Remarks</Link>
             <Link to="/school-details" className="btn btn-light">School Details</Link>
           </div>
         </div>

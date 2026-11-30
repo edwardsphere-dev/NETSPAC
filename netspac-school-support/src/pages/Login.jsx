@@ -11,7 +11,6 @@ export default function Login() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  // Already logged in? Go straight to the dashboard.
   if (!loading && user) return <Navigate to="/dashboard" replace />
 
   async function handleSubmit(event) {
@@ -54,6 +53,7 @@ export default function Login() {
         </button>
 
         <p className="muted">
+          <Link to="/forgot-password">Forgot password?</Link><br />
           Teacher without a school? <Link to="/join-school">Join a school</Link><br />
           New school? <Link to="/register-school">Register your school</Link>
         </p>
